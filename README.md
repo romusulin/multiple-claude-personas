@@ -18,10 +18,11 @@ Claude Personas is a small menu-bar app. Each account ("persona") gets:
 3. Open it once from Applications. A two-people icon appears in the menu bar.
 
 **First launch on macOS:** the app isn't signed with an Apple Developer ID, so macOS
-blocks it the first time. Either:
+blocks it the first time. Check the download against the SHA-256 listed on the release
+page (`shasum -a 256 Claude-Personas-<version>.dmg`), then either:
 
-- right-click the app in Applications → **Open** → **Open**, or
 - open System Settings → Privacy & Security, and click **Open Anyway**, or
+- on macOS 14 and earlier, right-click the app in Applications → **Open** → **Open**, or
 - run this once in Terminal:
 
   ```bash

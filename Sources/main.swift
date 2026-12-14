@@ -95,6 +95,9 @@ final class ConfigStore {
         let defaults = c.profiles.filter { $0.isDefaultProfile }
         if defaults.count != 1 { return "Exactly one profile must have \"isDefault\": true (found \(defaults.count))." }
         let ids = c.profiles.map { $0.id }
+        for p in c.profiles where p.id.range(of: "^[a-z0-9-]+$", options: .regularExpression) == nil {
+            return "Profile \"\(p.name)\": id must use only a-z, 0-9 and -."
+        }
         if Set(ids).count != ids.count { return "Profile ids must be unique." }
         for p in c.profiles where !p.isDefaultProfile {
             guard let d = p.desktopDataDir, let cfg = p.claudeConfigDir, !d.isEmpty, !cfg.isEmpty else {
@@ -168,7 +171,7 @@ enum ClaudeDesktop {
     static func runningInstances(appURL: URL) -> [RunningInstance] {
         let executable = Bundle(url: appURL)?.executableURL?.path
             ?? appURL.appendingPathComponent("Contents/MacOS/Claude").path
-        guard let output = run("/bin/ps", ["-axww", "-o", "pid=,command="]) else { return [] }
+        guard let output = run("/bin/ps", ["-xww", "-U", String(getuid()), "-o", "pid=,command="]) else { return [] }
         var result: [RunningInstance] = []
         for rawLine in output.split(separator: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -453,15 +456,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Drop inherited Claude variables (including CLAUDE_CONFIG_DIR); the login shell
         // started below sets again whatever the user's own startup files define.
         var lines = ["#!/bin/zsh", "unset -m 'CLAUDE*' 'ANTHROPIC_*'"]
+        // The login shell re-reads the user's startup files, which could override
+        // CLAUDE_CONFIG_DIR, so a private copy is re-applied right before `claude` runs.
+        var inner = "claude; exec /bin/zsh -il"
         if !profile.isDefaultProfile, let configDir = profile.expandedConfigDir {
             ensureDirectory(configDir)
-            lines.append("export CLAUDE_CONFIG_DIR=\(shellQuote(configDir))")
+            lines.append("export CLAUDE_PERSONAS_CONFIG_DIR=\(shellQuote(configDir))")
+            lines.append("export CLAUDE_CONFIG_DIR=\"$CLAUDE_PERSONAS_CONFIG_DIR\"")
+            inner = "if [[ $CLAUDE_CONFIG_DIR != \"$CLAUDE_PERSONAS_CONFIG_DIR\" ]]; then "
+                + "print -u2 \"Warning: a shell startup file changed CLAUDE_CONFIG_DIR; using the profile setting for claude.\"; fi; "
+                + "export CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAS_CONFIG_DIR; " + inner
         }
         lines.append("export CLAUDE_PROFILE=\(shellQuote(profile.name))")
         lines.append("cd \(shellQuote(folder)) || cd ~")
         lines.append("printf '\\033]0;Claude Code — %s\\007' \"$CLAUDE_PROFILE\"")
         lines.append("echo \"Claude Code — $CLAUDE_PROFILE profile (config: ${CLAUDE_CONFIG_DIR:-~/.claude})\"")
-        lines.append("exec /bin/zsh -il -c 'claude; exec /bin/zsh -il'")
+        lines.append("exec /bin/zsh -il -c '\(inner)'")
         let script = Paths.launchers.appendingPathComponent("\(profile.id).command")
         do {
             try (lines.joined(separator: "\n") + "\n").write(to: script, atomically: true, encoding: .utf8)
@@ -572,7 +582,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func ensureDirectory(_ path: String) {
-        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
     }
 
     private func shellQuote(_ s: String) -> String {

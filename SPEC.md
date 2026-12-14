@@ -101,7 +101,7 @@ the Claude logo.
 
 ### 5.2 Running-instance detection
 
-Run `ps -axww -o pid=,command=`. A process is a Claude Desktop **main** process when its
+Run `ps -xww -U <current uid> -o pid=,command=` (only the current user's processes). A process is a Claude Desktop **main** process when its
 command starts with `<Claude.app>/Contents/MacOS/` and contains no `--type=` (Electron
 helpers carry `--type=renderer|gpu-process|utility`). Its profile is determined by
 `--user-data-dir=<path>`:
@@ -135,13 +135,20 @@ Write `~/Library/Application Support/Claude Personas/launchers/<id>.command`:
 ```zsh
 #!/bin/zsh
 unset -m 'CLAUDE*' 'ANTHROPIC_*'        # the login shell below restores your own
-export CLAUDE_CONFIG_DIR="<dir>"        # omitted for the default profile
+export CLAUDE_PERSONAS_CONFIG_DIR="<dir>"   # these two lines are omitted for the default profile
+export CLAUDE_CONFIG_DIR="$CLAUDE_PERSONAS_CONFIG_DIR"
 export CLAUDE_PROFILE="<name>"
 cd "<folder>"
-exec /bin/zsh -il -c 'claude; exec /bin/zsh -il'
+# non-default profile (default profile: just `claude; exec /bin/zsh -il`):
+exec /bin/zsh -il -c 'if [[ $CLAUDE_CONFIG_DIR != "$CLAUDE_PERSONAS_CONFIG_DIR" ]]; then print -u2 "Warning: ..."; fi; export CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAS_CONFIG_DIR; claude; exec /bin/zsh -il'
 ```
 
 - `zsh -il` loads the user's normal shell setup so `claude` is on `PATH`.
+- Startup files may override `CLAUDE_CONFIG_DIR`, so the private copy
+  `CLAUDE_PERSONAS_CONFIG_DIR` is re-applied just before `claude` runs (with a warning if
+  it had been changed). The trailing shell re-reads the startup files and is left as is.
+- Profile ids must match `^[a-z0-9-]+$` (they are used as launcher file names).
+- Profile folders are created with mode 0700.
 - After Claude Code exits, the user stays in a shell where `CLAUDE_CONFIG_DIR` is still
   set, so running `claude` again uses the same profile.
 - The `unset` also keeps an inherited `CLAUDE_CONFIG_DIR` away from the default
