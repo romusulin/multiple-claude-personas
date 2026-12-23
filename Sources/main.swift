@@ -184,6 +184,13 @@ enum ClaudeDesktop {
         return result
     }
 
+    /// True while Claude's installer (Squirrel's ShipIt) is waiting to install an update
+    /// or installing one. It starts installing only once every Claude instance has quit.
+    static func updaterIsRunning() -> Bool {
+        guard let output = run("/bin/ps", ["-xww", "-U", String(getuid()), "-o", "command="]) else { return false }
+        return output.contains("/Squirrel.framework/Resources/ShipIt \(bundleID).ShipIt")
+    }
+
     private static func userDataDir(in command: String) -> String? {
         guard let range = command.range(of: "--user-data-dir=") else { return nil }
         var rest = command[range.upperBound...]
@@ -254,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let store = ConfigStore()
     private let menu = NSMenu()
+    private var isUpdating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -296,6 +304,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item)
         }
 
+        if isUpdating {
+            menu.addItem(.separator())
+            let busy = NSMenuItem(title: "Updating Claude…", action: nil, keyEquivalent: "")
+            busy.isEnabled = false
+            menu.addItem(busy)
+        } else if !running.isEmpty && ClaudeDesktop.updaterIsRunning() {
+            menu.addItem(.separator())
+            menu.addItem(action("Restart All to Update Claude…", #selector(restartAllToUpdate)))
+        }
+
         menu.addItem(.separator())
         menu.addItem(action("Add Profile…", #selector(addProfile)))
         menu.addItem(action("Edit profiles.json", #selector(editConfig)))
@@ -315,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let open = action(instance == nil ? "Open Claude Desktop" : "Focus Claude Desktop",
                           #selector(openDesktop(_:)), profile.id)
-        open.isEnabled = desktopAvailable
+        open.isEnabled = desktopAvailable && !isUpdating
         sub.addItem(open)
         sub.addItem(action("Claude Code in Terminal", #selector(openTerminalHome(_:)), profile.id))
         sub.addItem(action("Claude Code in Folder…", #selector(openTerminalInFolder(_:)), profile.id))
@@ -384,7 +402,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             app.activate(options: [.activateAllWindows])
             return
         }
+        launchDesktop(profile, appURL: appURL)
+    }
 
+    private func launchDesktop(_ profile: Profile, appURL: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.activates = true
@@ -410,6 +431,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let instance = ClaudeDesktop.instance(for: profile, in: ClaudeDesktop.runningInstances(appURL: appURL)),
               let app = NSRunningApplication(processIdentifier: instance.pid) else { return }
         app.terminate()
+    }
+
+    // MARK: Update
+
+    /// Claude's installer waits until every instance has quit, so with several profiles
+    /// open an update never installs. Quit them all, let it install, then reopen them.
+    @objc private func restartAllToUpdate() {
+        guard !isUpdating, let appURL = ClaudeDesktop.appURL(configPath: store.config.claudeAppPath) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Restart all Claude windows to update?"
+        alert.informativeText = "Every open profile quits, the update installs, and the same profiles open again.\n\nClaude Code sessions running in Claude Desktop will stop. Claude Code in Terminal is not affected."
+        alert.addButton(withTitle: "Restart All")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        // Read the running instances after the dialog: they may have changed meanwhile.
+        let running = ClaudeDesktop.runningInstances(appURL: appURL)
+        let toReopen = store.config.profiles.filter { ClaudeDesktop.instance(for: $0, in: running) != nil }
+        let known = Set(toReopen.compactMap { ClaudeDesktop.instance(for: $0, in: running)?.pid })
+        guard running.allSatisfy({ known.contains($0.pid) }) else {
+            showAlert("Could not restart Claude", "A Claude window that doesn't belong to any profile is open. Quit it, then try again.")
+            return
+        }
+
+        isUpdating = true
+        running.forEach { NSRunningApplication(processIdentifier: $0.pid)?.terminate() }
+        poll(timeout: 60, until: { ClaudeDesktop.runningInstances(appURL: appURL).isEmpty }) { allQuit in
+            guard allQuit else {
+                self.finishUpdate(reopening: toReopen,
+                                  problem: "Not every Claude window quit, so the update was not installed.")
+                return
+            }
+            // The installer hands over to a second process when it finishes, so only
+            // count it as done once it has been gone for a few checks in a row.
+            var quietChecks = 0
+            self.poll(timeout: 180, until: {
+                quietChecks = ClaudeDesktop.updaterIsRunning() ? 0 : quietChecks + 1
+                return quietChecks >= 4
+            }) { installed in
+                self.finishUpdate(reopening: toReopen,
+                                  problem: installed ? nil : "The update did not finish installing in time.")
+            }
+        }
+    }
+
+    /// Opens the given profiles unless they are already running (the installer may have
+    /// reopened the default one itself).
+    private func finishUpdate(reopening profiles: [Profile], problem: String?) {
+        isUpdating = false
+        if let appURL = ClaudeDesktop.appURL(configPath: store.config.claudeAppPath) {
+            let running = ClaudeDesktop.runningInstances(appURL: appURL)
+            for profile in profiles where ClaudeDesktop.instance(for: profile, in: running) == nil {
+                launchDesktop(profile, appURL: appURL)
+            }
+        }
+        if let problem { showAlert("Claude was not updated", problem) }
+    }
+
+    /// Checks `condition` twice a second; calls `completion` with false on timeout.
+    private func poll(timeout: TimeInterval, until condition: @escaping () -> Bool,
+                      completion: @escaping (Bool) -> Void) {
+        let deadline = Date().addingTimeInterval(timeout)
+        let timer = Timer(timeInterval: 0.5, repeats: true) { timer in
+            let met = condition()
+            guard met || Date() > deadline else { return }
+            timer.invalidate()
+            completion(met)
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     // MARK: Terminal actions

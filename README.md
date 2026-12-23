@@ -41,11 +41,18 @@ Click the menu-bar icon:
   the sign-in, so your browser's current Claude login isn't reused.
 - **Claude Code in Terminal / in Folder…** opens Terminal with Claude Code running
   under that persona's account.
+- **Restart All to Update Claude…** appears when a Claude update is waiting. Claude can
+  only install it once every persona's window has quit, so this quits them all, lets the
+  update install, and reopens them.
 - **Add Profile…** creates a new persona.
 - **Edit profiles.json** opens the settings file for manual changes.
 - **Launch at Login** starts the app when you log in.
 
 A green dot means that persona's Claude Desktop is running.
+
+**A Claude window closed by itself?** Claude quits an idle window to install an update,
+but with another persona still open the install can't start and the window stays closed.
+Use **Restart All to Update Claude…** when it appears in the menu.
 
 ## How it works
 

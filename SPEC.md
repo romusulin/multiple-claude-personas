@@ -68,6 +68,8 @@ Claude Personas
                                Show Config Folders in Finder
                                Remove Profile…              (not for default)
 ─────────────
+Restart All to Update Claude…                              (only when an update waits)
+─────────────
 Add Profile…
 Edit profiles.json
 Reload Profiles
@@ -127,6 +129,22 @@ helpers carry `--type=renderer|gpu-process|utility`). Its profile is determined 
 ### 5.4 Quit Claude Desktop (per profile)
 
 `NSRunningApplication.terminate()` on that profile's main process.
+
+### 5.4.1 Restart all to update
+
+Claude's installer (Squirrel's `ShipIt`) runs from the moment an update is downloaded,
+but installs only once every Claude instance has quit. Claude also quits an idle
+instance to update; with another profile open, that instance then stays closed.
+
+- The item is shown while an instance and a `ShipIt com.anthropic.claudefordesktop.ShipIt`
+  process are both running.
+- After confirmation: remember the running profiles, `terminate()` them all, wait up to
+  60 s for them to quit and up to 180 s for `ShipIt` to be gone, then open the remembered
+  profiles that are not already running.
+- If an instance does not quit, or the install times out, the profiles are reopened and
+  an alert explains it. Nothing is ever force-quit.
+- An instance that matches no profile stops the action before anything is quit, because
+  it could not be reopened correctly.
 
 ### 5.5 Claude Code in Terminal
 
@@ -236,9 +254,12 @@ the icon set and convert with `iconutil`, copy `Info.plist`, ad-hoc sign with
 | A11 | Break profiles.json, Reload | Alert shown, menu still works with old config |
 | A12 | Launch at Login toggle | Checkmark toggles; item listed in System Settings → Login Items |
 | A13 | In Work Desktop Code tab, `/mcp` | Shows the work profile's MCPs, not personal ones (verifies `CLAUDE_CONFIG_DIR` reaches the Code tab) |
+| A14 | With two profiles open and an update waiting, Restart All to Update Claude… | Both quit, Claude's version changes, both reopen |
 
 ## 9. Known risks
 
+- Claude still quits an idle window to update by itself. This app does not prevent that;
+  it only offers the restart that lets the update install.
 - Relies on undocumented-but-stable behaviour: Electron's `--user-data-dir` and Claude
   Code's `CLAUDE_CONFIG_DIR`. A Claude update could change either.
 - Clicking the original Claude icon in the Dock while another profile runs may focus
